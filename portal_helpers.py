@@ -90,29 +90,6 @@ def encontrar_fila(page, referencia, espera_ms=30000):
     return None, None
 
 
-def repetir_busqueda(page, log=print):
-    """
-    Vuelve a lanzar la busqueda con lo que ya esta escrito en el cuadro.
-    El buscador del portal a veces tarda mas de 30 s o no responde; repetirla suele bastar.
-    """
-    try:
-        boton = page.locator(
-            'input[type="button"][value="Buscar"], input[type="button"][value="Search"]'
-        ).first
-        if boton.is_visible(timeout=3000):
-            boton.click()
-            log("   Busqueda repetida con el boton Buscar")
-            return True
-    except Exception:
-        pass
-    try:
-        page.locator("#txtAllWords2Search").press("Enter")
-        log("   Busqueda repetida con Enter")
-        return True
-    except Exception:
-        return False
-
-
 def _primer_visible(localizador, maximo=8):
     """De varios elementos que coinciden, el primero que se ve; si ninguno se ve, None."""
     try:
@@ -156,20 +133,60 @@ SELECTORES_DETALLE = [
 ]
 
 
+def _minus(x):
+    """XPath: pasa a minusculas las letras de 'detalle/detail(s)' para comparar sin distinguir mayusculas."""
+    return f'translate(normalize-space({x}), "DETAILS", "details")'
+
+
+# Primer control "Detalle" que viene DESPUES de la celda de la referencia, en el orden del documento.
+# Anclarlo a la celda evita tomar el boton de OTRA licitacion cuando varias comparten una misma fila
+# (asi viene la lista general del portal: una sola fila gigante con todas las licitaciones).
+XPATH_DETALLE_TRAS_REFERENCIA = (
+    'xpath=following::*['
+    'contains(@id, "lnkDetailLink") '
+    'or ((self::a or self::button or self::input or self::img) and ('
+    f'contains({_minus("@title")}, "deta") '
+    f'or contains({_minus("@value")}, "deta") '
+    f'or contains({_minus("@alt")}, "deta") '
+    f'or {_minus(".")}="detalle" or {_minus(".")}="detail" or {_minus(".")}="details"'
+    '))][1]'
+)
+
+
 def encontrar_boton_detalle(fila, elemento_referencia=None, log=print):
     """
-    Busca el control que abre el detalle de la licitacion dentro de la fila.
-    Devuelve el localizador o None. Como ultimo recurso devuelve el enlace de la
-    propia referencia (en muchos portales, clicar la referencia abre el detalle).
+    Busca el control que abre el detalle de la licitacion pedida. Devuelve el localizador o None.
+    1) Anclado a la celda de la referencia (seguro aunque la fila tenga varias licitaciones).
+    2) Selectores dentro de la fila, SOLO si la fila es de una unica licitacion.
+    3) Como ultimo recurso, el enlace de la propia referencia o el unico enlace de la fila.
     """
-    for i, selector in enumerate(SELECTORES_DETALLE):
+    if elemento_referencia is not None:
         try:
-            boton = _primer_visible(fila.locator(selector))
+            boton = _primer_visible(elemento_referencia.locator(XPATH_DETALLE_TRAS_REFERENCIA))
             if boton is not None:
-                log(f"   Boton Detalle encontrado con selector {i+1}: {selector}")
+                log("   Boton Detalle encontrado a partir de la celda de la referencia")
                 return boton
         except Exception as e:
-            log(f"   Selector {i+1} dio error: {str(e)[:60]}")
+            log(f"   Busqueda anclada dio error: {str(e)[:60]}")
+
+    fila_unica = fila is not None
+    if fila is not None:
+        try:
+            if fila.locator('[id*="lnkDetailLink"]').count() > 1:
+                fila_unica = False
+                log("   La fila contiene varias licitaciones; no se usan selectores de fila")
+        except Exception:
+            pass
+
+    if fila_unica:
+        for i, selector in enumerate(SELECTORES_DETALLE):
+            try:
+                boton = _primer_visible(fila.locator(selector))
+                if boton is not None:
+                    log(f"   Boton Detalle encontrado con selector {i+1}: {selector}")
+                    return boton
+            except Exception as e:
+                log(f"   Selector {i+1} dio error: {str(e)[:60]}")
 
     # Ultimo recurso 1: la referencia misma es un enlace
     if elemento_referencia is not None:
@@ -182,19 +199,106 @@ def encontrar_boton_detalle(fila, elemento_referencia=None, log=print):
             pass
 
     # Ultimo recurso 2: el unico enlace visible de la fila
-    try:
-        enlaces = fila.locator("a")
-        visibles = []
-        for i in range(min(enlaces.count(), 10)):
-            if enlaces.nth(i).is_visible():
-                visibles.append(enlaces.nth(i))
-        if len(visibles) == 1:
-            log("   Usando el unico enlace visible de la fila como boton Detalle")
-            return visibles[0]
-    except Exception:
-        pass
+    if fila_unica:
+        try:
+            enlaces = fila.locator("a")
+            visibles = []
+            for i in range(min(enlaces.count(), 10)):
+                if enlaces.nth(i).is_visible():
+                    visibles.append(enlaces.nth(i))
+            if len(visibles) == 1:
+                log("   Usando el unico enlace visible de la fila como boton Detalle")
+                return visibles[0]
+        except Exception:
+            pass
 
     return None
+
+
+# Textos del boton que carga mas licitaciones en la lista general
+TEXTOS_VER_MAS = ["ver más", "ver mas", "more items"]
+
+
+def _clic_ver_mas(page):
+    try:
+        return bool(page.evaluate(
+            """(textos) => {
+                const els = Array.from(document.querySelectorAll('a, button, span, div, input'));
+                for (const el of els) {
+                    const t = String(el.value || el.innerText || el.textContent || '').trim().toLowerCase();
+                    if (textos.includes(t)) { el.scrollIntoView({block: 'center'}); el.click(); return true; }
+                }
+                return false;
+            }""", TEXTOS_VER_MAS))
+    except Exception:
+        return False
+
+
+def buscar_en_lista_general(page, url_listado, referencia, max_clics=30, log=print):
+    """
+    Respaldo cuando el buscador rapido del portal no devuelve la licitacion (el 30-nov no
+    devolvia las recien publicadas, aunque si aparecian en la lista general).
+    Abre la lista general (ordenada por fecha de publicacion) y pulsa "Ver mas" hasta
+    encontrar la celda con la referencia. Devuelve esa celda o None.
+    """
+    ref = _referencia_segura(referencia)
+    try:
+        page.goto(url_listado, timeout=60000)
+        page.wait_for_selector("table tbody tr", timeout=30000)
+    except Exception as e:
+        log(f"   No se pudo abrir la lista general: {str(e)[:80]}")
+        return None
+    page.wait_for_timeout(3000)
+
+    celda = f'xpath=//td[normalize-space(.)="{ref}"]'
+    for clic in range(max_clics + 1):
+        try:
+            celdas = page.locator(celda)
+            if celdas.count() > 0:
+                log(f"   Licitacion encontrada en la lista general tras {clic} clics en Ver mas")
+                return celdas.first
+        except Exception:
+            pass
+        if clic == max_clics:
+            break
+        antes = page.locator("td").count()
+        if not _clic_ver_mas(page):
+            log("   No hay mas 'Ver mas' en la lista general")
+            return None
+        # esperar a que la tabla crezca (hasta 20 s)
+        for _ in range(40):
+            page.wait_for_timeout(500)
+            try:
+                if page.locator("td").count() > antes:
+                    break
+            except Exception:
+                pass
+    log(f"   No se encontro la licitacion tras {max_clics} clics en la lista general")
+    return None
+
+
+def detalle_corresponde(page, frame_detalle, referencia, espera_ms=10000):
+    """
+    Seguridad: confirma que el detalle abierto es el de la licitacion pedida, para no bajar
+    el pliego de otra. Si el detalle esta en un marco (iframe) se revisan los marcos que no son
+    la pagina principal (la lista general tambien contiene la referencia); si se abrio en una
+    ventana nueva, se revisa su pagina principal.
+    """
+    ref = re.sub(r"\s+", "", _referencia_segura(referencia))
+    for _ in range(max(1, espera_ms // 500)):
+        if frame_detalle == page.main_frame:
+            candidatos = [frame_detalle]
+        else:
+            candidatos = [f for f in page.frames if f != page.main_frame]
+        for f in candidatos:
+            try:
+                texto = re.sub(r"\s+", "", f.locator("body").text_content(timeout=3000) or "")
+                if ref in texto:
+                    return True
+            except Exception:
+                continue
+        page.wait_for_timeout(500)
+    return False
 
 
 def volcar_diagnostico(page, fila=None, temp_dir=TEMP_DIR_DEFECTO, log=print):
