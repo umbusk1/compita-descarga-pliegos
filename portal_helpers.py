@@ -90,6 +90,29 @@ def encontrar_fila(page, referencia, espera_ms=30000):
     return None, None
 
 
+def repetir_busqueda(page, log=print):
+    """
+    Vuelve a lanzar la busqueda con lo que ya esta escrito en el cuadro.
+    El buscador del portal a veces tarda mas de 30 s o no responde; repetirla suele bastar.
+    """
+    try:
+        boton = page.locator(
+            'input[type="button"][value="Buscar"], input[type="button"][value="Search"]'
+        ).first
+        if boton.is_visible(timeout=3000):
+            boton.click()
+            log("   Busqueda repetida con el boton Buscar")
+            return True
+    except Exception:
+        pass
+    try:
+        page.locator("#txtAllWords2Search").press("Enter")
+        log("   Busqueda repetida con Enter")
+        return True
+    except Exception:
+        return False
+
+
 def _primer_visible(localizador, maximo=8):
     """De varios elementos que coinciden, el primero que se ve; si ninguno se ve, None."""
     try:
@@ -109,7 +132,10 @@ def _primer_visible(localizador, maximo=8):
 # Selectores del boton "Detalle", del mas especifico al mas general.
 # Los de id/href/onclick no dependen del idioma; los de texto cubren espanol e ingles.
 SELECTORES_DETALLE = [
-    'a[id*="lnkDetailLink"]',
+    '[id*="lnkDetailLink"]',
+    'input[value*="etalle" i]',
+    'input[value*="detail" i]',
+    'button:text-matches("^\\\\s*(Detalle|Detail|Details)\\\\s*$", "i")',
     'a[title="Detalle"]',
     'a[title="Detail"]',
     'a[title="Details"]',
