@@ -368,17 +368,16 @@ def descargar_pliego(referencia, guardar_zip=False):
             page.wait_for_timeout(3000)
 
             print(f"Buscando {referencia} en resultados...")
-            # El buscador del portal es lento e irregular: el 30-nov tardo ~34 s en responder y
-            # con otra referencia no respondio. Se espera hasta 60 s y, si no hay resultado,
-            # se repite la busqueda una vez y se espera 45 s mas.
-            fila, elemento_ref = portal.encontrar_fila(page, referencia, espera_ms=60000)
+            # El buscador del portal es lento e irregular: el 30-nov tardo ~34 s en responder y no
+            # devolvia las licitaciones recien publicadas (aunque estaban en la lista general).
+            # Se espera hasta 45 s y, si no responde, se busca en la lista general con "Ver mas".
+            fila, elemento_ref = portal.encontrar_fila(page, referencia, espera_ms=45000)
 
             if fila is None:
-                print(f"   Sin resultados tras 60 s; repitiendo la busqueda...")
-                if portal.repetir_busqueda(page):
-                    fila, elemento_ref = portal.encontrar_fila(page, referencia, espera_ms=45000)
+                print(f"   El buscador no devolvio la licitacion; buscandola en la lista general...")
+                elemento_ref = portal.buscar_en_lista_general(page, url_listado, referencia)
 
-            if fila is None:
+            if fila is None and elemento_ref is None:
                 portal.volcar_diagnostico(page, None, TEMP_DIR)
                 raise Exception(f"El portal no mostro la licitacion {referencia} en la tabla de resultados")
 
@@ -441,6 +440,12 @@ def descargar_pliego(referencia, guardar_zip=False):
 
             if not iframe_correcto:
                 raise Exception("No se encontro iframe con el boton de descarga")
+
+            # Seguridad: el detalle abierto debe ser el de la licitacion pedida (evita bajar el pliego de otra)
+            if not portal.detalle_corresponde(page, iframe_correcto, referencia):
+                portal.volcar_diagnostico(page, None, TEMP_DIR)
+                raise Exception(f"El detalle abierto no corresponde a la licitacion {referencia}")
+            print(f"   Detalle verificado: corresponde a {referencia}")
 
             print(f"Buscando boton de descarga...")
             boton_descarga = None
