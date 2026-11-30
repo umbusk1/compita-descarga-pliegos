@@ -1,6 +1,7 @@
 from flask import Flask, request, jsonify, send_file
 from flask_cors import CORS
 from playwright.sync_api import sync_playwright
+import portal_helpers as portal
 import os
 import zipfile
 import time
@@ -275,7 +276,9 @@ def descargar_pliego(referencia, guardar_zip=False):
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        context = browser.new_context(accept_downloads=True)
+        # Se le pide al portal su version en espanol (por defecto Playwright se presenta como en-US
+        # y el portal puede responder en ingles, lo que rompe los selectores de texto)
+        context = browser.new_context(**portal.opciones_contexto())
         context.set_default_timeout(120000)
         page = context.new_page()
 
@@ -307,7 +310,7 @@ def descargar_pliego(referencia, guardar_zip=False):
             boton_encontrado = False
 
             try:
-                boton_buscar = page.locator('input[type="button"][value="Buscar"]').first
+                boton_buscar = page.locator('input[type="button"][value="Buscar"], input[type="button"][value="Search"]').first
                 if boton_buscar.is_visible(timeout=5000):
                     boton_buscar.click()
                     boton_encontrado = True
@@ -317,7 +320,7 @@ def descargar_pliego(referencia, guardar_zip=False):
 
             if not boton_encontrado:
                 try:
-                    boton_buscar = page.locator('input[value="Buscar"]').first
+                    boton_buscar = page.locator('input[value="Buscar"], input[value="Search"]').first
                     if boton_buscar.is_visible(timeout=5000):
                         boton_buscar.click()
                         boton_encontrado = True
@@ -341,7 +344,7 @@ def descargar_pliego(referencia, guardar_zip=False):
             filtro_aplicado = False
 
             try:
-                indicador_filtro = page.locator('text=Buscar resultados por').first
+                indicador_filtro = page.get_by_text(portal.RE_FILTRO).first
                 if indicador_filtro.is_visible(timeout=20000):
                     print(f"Filtro confirmado: Buscar resultados por")
                     filtro_aplicado = True
@@ -350,7 +353,7 @@ def descargar_pliego(referencia, guardar_zip=False):
 
             if not filtro_aplicado:
                 try:
-                    link_borrar = page.locator('a:has-text("Borrar")').first
+                    link_borrar = page.locator('a').filter(has_text=portal.RE_BORRAR).first
                     if link_borrar.is_visible(timeout=5000):
                         print(f"Filtro confirmado: Link Borrar busqueda")
                         filtro_aplicado = True
@@ -365,64 +368,20 @@ def descargar_pliego(referencia, guardar_zip=False):
             page.wait_for_timeout(3000)
 
             print(f"Buscando {referencia} en resultados...")
-            resultado = None
-            xpaths = [
-                f'//td[contains(text(), "{referencia}")]',
-                f'//td[text()="{referencia}"]',
-                f'//*[contains(text(), "{referencia}")]',
-                f'//td[normalize-space(text())="{referencia}"]'
-            ]
+            fila, elemento_ref = portal.encontrar_fila(page, referencia)
 
-            for i, xpath in enumerate(xpaths):
-                try:
-                    print(f"   Intentando XPath {i+1}...")
-                    resultado_xpath = page.locator(f'xpath={xpath}').first
-                    if resultado_xpath.is_visible(timeout=10000):
-                        resultado = resultado_xpath
-                        print(f"   XPath {i+1} funciono")
-                        break
-                except:
-                    print(f"   XPath {i+1} fallo")
-                    continue
-
-            if not resultado:
-                raise Exception(f"No se encontro la licitacion {referencia} en los resultados")
+            if fila is None:
+                portal.volcar_diagnostico(page, None, TEMP_DIR)
+                raise Exception(f"El portal no mostro la licitacion {referencia} en la tabla de resultados")
 
             print(f"Licitacion encontrada en la tabla")
 
-            screenshot_path = f"{TEMP_DIR}/debug_tabla.png"
-            page.screenshot(path=screenshot_path)
-
             print(f"Buscando boton DETALLE...")
-            fila = resultado.locator('xpath=ancestor::tr')
-
-            boton_detalle = None
-            selectores_detalle = [
-                'a[title="Detalle"]',
-                'a[id*="lnkDetailLink"]',
-                'xpath=.//a[@title="Detalle"]',
-                'xpath=.//a[text()="Detalle"]',
-                'a[href="javascript:void(0)"]',
-                'a:has-text("Detalle")',
-                '*:has-text("Detalle")'
-            ]
-
-            for i, selector in enumerate(selectores_detalle):
-                try:
-                    print(f"   Probando selector {i+1}: {selector}")
-                    boton = fila.locator(selector).first
-                    if boton.count() > 0:
-                        boton_detalle = boton
-                        print(f"   Selector {i+1} funciono")
-                        break
-                    else:
-                        print(f"   Selector {i+1} no encontro elementos")
-                except Exception as e:
-                    print(f"   Selector {i+1} error: {str(e)[:50]}")
-                    continue
+            boton_detalle = portal.encontrar_boton_detalle(fila, elemento_ref)
 
             if not boton_detalle:
-                raise Exception("No se encontro el boton DETALLE con ningun selector")
+                portal.volcar_diagnostico(page, fila, TEMP_DIR)
+                raise Exception("No se encontro el boton DETALLE en la fila de la licitacion (el portal pudo haber cambiado)")
 
             print(f"Haciendo scroll al boton...")
             boton_detalle.scroll_into_view_if_needed()
@@ -482,7 +441,9 @@ def descargar_pliego(referencia, guardar_zip=False):
                 'input[id="tbToolBar_btnTbDownload"]',
                 'input[title="Descargar procedimiento"]',
                 'input[value="Descargar procedimiento"]',
-                'input[type="button"][value="Descargar procedimiento"]'
+                'input[type="button"][value="Descargar procedimiento"]',
+                'input[title*="ownload" i]',
+                'input[value*="ownload" i]'
             ]
 
             for i, selector in enumerate(selectores_descarga):
