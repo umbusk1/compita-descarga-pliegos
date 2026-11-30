@@ -368,7 +368,15 @@ def descargar_pliego(referencia, guardar_zip=False):
             page.wait_for_timeout(3000)
 
             print(f"Buscando {referencia} en resultados...")
-            fila, elemento_ref = portal.encontrar_fila(page, referencia)
+            # El buscador del portal es lento e irregular: el 30-nov tardo ~34 s en responder y
+            # con otra referencia no respondio. Se espera hasta 60 s y, si no hay resultado,
+            # se repite la busqueda una vez y se espera 45 s mas.
+            fila, elemento_ref = portal.encontrar_fila(page, referencia, espera_ms=60000)
+
+            if fila is None:
+                print(f"   Sin resultados tras 60 s; repitiendo la busqueda...")
+                if portal.repetir_busqueda(page):
+                    fila, elemento_ref = portal.encontrar_fila(page, referencia, espera_ms=45000)
 
             if fila is None:
                 portal.volcar_diagnostico(page, None, TEMP_DIR)
