@@ -50,9 +50,13 @@ def encontrar_fila(page, referencia, espera_ms=30000):
 
     # Fila mas interna: contiene la referencia y no contiene otra fila que tambien la contenga.
     # (Si el portal usa tablas dentro de tablas, esto evita quedarse con una fila contenedora.)
+    # Se EXCLUYE la fila del titulo del filtro ("Buscar resultados por 'REF' (Filtrando en: ...)"):
+    # tambien contiene la referencia, pero no es un resultado y no tiene boton Detalle.
+    # Ese fue el error del 30-nov: se elegia esa fila y el boton Detalle nunca aparecia.
     xpath_fila = (
         f'//tr[contains(normalize-space(.), "{ref}") '
-        f'and not(.//tr[contains(normalize-space(.), "{ref}")])]'
+        f'and not(.//tr[contains(normalize-space(.), "{ref}")]) '
+        f'and not(.//*[contains(@class, "GridTitle") or contains(@class, "FilteringOver")])]'
     )
     fila_loc = page.locator(f"xpath={xpath_fila}")
 
@@ -183,16 +187,27 @@ def volcar_diagnostico(page, fila=None, temp_dir=TEMP_DIR_DEFECTO, log=print):
     try:
         texto = page.locator("body").inner_text(timeout=5000)
         texto = re.sub(r"\s+", " ", texto).strip()
-        log(f"   [diagnostico] texto visible (primeros 400): {texto[:400]}")
-    except Exception:
-        pass
+        log(f"   [diagnostico] texto visible (primeros 1500): {texto[:1500]}")
+    except Exception as e:
+        log(f"   [diagnostico] no se pudo leer el texto: {str(e)[:80]}")
     if fila is not None:
         try:
             html = fila.first.evaluate("e => e.outerHTML")
             html = re.sub(r"\s+", " ", html)
             log(f"   [diagnostico] HTML de la fila (primeros 2500): {html[:2500]}")
-        except Exception:
-            pass
+        except Exception as e:
+            log(f"   [diagnostico] no se pudo leer la fila: {str(e)[:80]}")
+    # La tabla de resultados (la mas interna que tiene el encabezado "Referencia")
+    try:
+        tabla = page.evaluate("""() => {
+            const ts = [...document.querySelectorAll('table')].filter(
+                t => /Referencia|Reference/.test(t.innerText) && !t.querySelector('table'));
+            return ts.length ? ts[0].outerHTML : '';
+        }""")
+        tabla = re.sub(r"\s+", " ", tabla or "")
+        log(f"   [diagnostico] tabla de resultados ({len(tabla)} car., primeros 3000): {tabla[:3000]}")
+    except Exception as e:
+        log(f"   [diagnostico] no se pudo leer la tabla: {str(e)[:80]}")
     try:
         os.makedirs(temp_dir, exist_ok=True)
         page.screenshot(path=os.path.join(temp_dir, "debug_error.png"))
